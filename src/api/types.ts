@@ -6,6 +6,16 @@ export type RequestBody = {
   json?: unknown;
 };
 
+export type SSESettings = {
+  maxDurationSec?: number;
+  autoReconnect?: boolean;
+};
+
+export type WebSocketSettings = {
+  subprotocols?: string[];
+  initialMessage?: string;
+};
+
 export type LoadProfile = {
   type: "fixed" | "ramp" | "spike";
   rampStartUsers?: number;
@@ -25,6 +35,9 @@ export type TestRequest = {
   dataset?: Array<Record<string, any>>;
   virtualUsers: number;
   loadProfile?: LoadProfile;
+  protocol?: "http" | "sse" | "websocket";
+  sseSettings?: SSESettings;
+  websocketSettings?: WebSocketSettings;
   timeouts: { requestTimeoutMs: number; connectTimeoutMs: number };
   responseCapture: { maxBodyBytes: number; storeHeaders: boolean };
 };
@@ -36,6 +49,9 @@ export type ExecuteRequest = {
   queryParams: KeyValue[];
   body: RequestBody;
   dataset?: Array<Record<string, any>>;
+  protocol?: "http" | "sse" | "websocket";
+  sseSettings?: SSESettings;
+  websocketSettings?: WebSocketSettings;
   timeouts: { requestTimeoutMs: number; connectTimeoutMs: number };
   responseCapture: { maxBodyBytes: number; storeHeaders: boolean };
 };
@@ -75,6 +91,10 @@ export type ResultRow = {
   responseHeaders?: Record<string, string>;
   responseBody?: string;
   error?: string;
+  messagesReceived?: number;
+  messagesSent?: number;
+  latencyMs?: number;
+  connectionDurationMs?: number;
 };
 
 export type Summary = {
@@ -88,6 +108,12 @@ export type Summary = {
   p95Ms: number;
   p99Ms: number;
   statusCodes: Record<string, number>;
+  connectionsOpened?: number;
+  connectionsFailed?: number;
+  messagesReceived?: number;
+  messagesSent?: number;
+  avgLatencyMs?: number;
+  connectionDuration?: number;
 };
 
 export type JobResponse = {
@@ -96,6 +122,25 @@ export type JobResponse = {
   request: TestRequest;
   summary: Summary;
   results: ResultRow[];
+};
+
+export type RealtimeEvent = {
+  timestamp: string;
+  protocol: string;
+  event?: string;
+  direction?: "incoming" | "outgoing";
+  data?: string;
+  error?: string;
+};
+
+export type RealtimeStatus = {
+  state: "connecting" | "open" | "closed" | "error";
+  error?: string;
+};
+
+export type RealtimeSessionResponse = {
+  sessionId: string;
+  status: string;
 };
 
 export type CreateTestResponse = {

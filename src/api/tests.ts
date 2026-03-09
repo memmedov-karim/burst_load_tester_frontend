@@ -1,5 +1,12 @@
 import { apiFetch, getBaseUrl } from "./client";
-import type { CreateTestResponse, ExecuteRequest, ExecuteResponse, JobResponse, TestRequest } from "./types";
+import type {
+  CreateTestResponse,
+  ExecuteRequest,
+  ExecuteResponse,
+  JobResponse,
+  RealtimeSessionResponse,
+  TestRequest,
+} from "./types";
 
 export function createTest(payload: TestRequest) {
   return apiFetch<CreateTestResponse>("/api/tests", {
@@ -25,5 +32,24 @@ export function executeRequest(payload: ExecuteRequest) {
   return apiFetch<ExecuteResponse>("/api/request/execute", {
     method: "POST",
     body: JSON.stringify(payload),
+  });
+}
+
+export function startRealtimeSession(payload: ExecuteRequest) {
+  return apiFetch<RealtimeSessionResponse>("/api/realtime", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function getRealtimeStreamUrl(sessionId: string) {
+  const base = getBaseUrl();
+  return `${base}/api/realtime/${sessionId}/stream`;
+}
+
+export function sendRealtimeMessage(sessionId: string, message: string) {
+  return apiFetch<{ status: string }>(`/api/realtime/${sessionId}/send`, {
+    method: "POST",
+    body: JSON.stringify({ message }),
   });
 }

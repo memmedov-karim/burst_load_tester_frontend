@@ -18,7 +18,7 @@ const createId = () =>
 
 const defaultRoot = (): CollectionNode => ({
   id: "root",
-  name: "Collections",
+  name: "Folders",
   type: "folder",
   children: [],
 });
@@ -35,6 +35,9 @@ const loadRoot = (): CollectionNode => {
     if (!raw) return defaultRoot();
     const parsed = JSON.parse(raw) as CollectionNode;
     if (!parsed || parsed.type !== "folder") return defaultRoot();
+    if (parsed.id === "root" && parsed.name === "Collections") {
+      parsed.name = "Folders";
+    }
     return parsed;
   } catch {
     return defaultRoot();
@@ -59,6 +62,22 @@ const findNode = (
     }
   }
   return { node: null, parent: null };
+};
+
+export const findNodeWithPath = (
+  root: CollectionNode,
+  id: string,
+  path: CollectionNode[] = []
+): { node: CollectionNode | null; path: CollectionNode[] } => {
+  if (root.id === id) return { node: root, path };
+  if (root.children) {
+    for (const child of root.children) {
+      const nextPath = root.type === "folder" ? [...path, root] : path;
+      const found = findNodeWithPath(child, id, nextPath);
+      if (found.node) return found;
+    }
+  }
+  return { node: null, path: [] };
 };
 
 const containsNode = (root: CollectionNode, id: string): boolean => {
@@ -91,6 +110,7 @@ type CollectionsStore = {
   responses: Record<string, ExecuteResponse | null>;
   responseErrors: Record<string, string>;
   setExpanded: (id: string, open: boolean) => void;
+  expandPath: (ids: string[]) => void;
   toggleExpanded: (id: string) => void;
   setActiveRequestId: (id: string | null) => void;
   setResponse: (id: string, response: ExecuteResponse | null, error?: string) => void;
@@ -101,6 +121,7 @@ type CollectionsStore = {
   moveNode: (id: string, targetFolderId: string) => void;
   duplicateNode: (id: string) => void;
   updateRequestConfig: (id: string, config: BuilderRequestConfig) => void;
+  importNode: (targetFolderId: string, node: CollectionNode) => void;
 };
 
 export const useCollectionsStore = create<CollectionsStore>((set) => ({
@@ -110,6 +131,14 @@ export const useCollectionsStore = create<CollectionsStore>((set) => ({
   responses: {},
   responseErrors: {},
   setExpanded: (id, open) => set((state) => ({ expanded: { ...state.expanded, [id]: open } })),
+  expandPath: (ids) =>
+    set((state) => {
+      const next = { ...state.expanded };
+      ids.forEach((id) => {
+        next[id] = true;
+      });
+      return { expanded: next };
+    }),
   toggleExpanded: (id) =>
     set((state) => ({ expanded: { ...state.expanded, [id]: !state.expanded[id] } })),
   setActiveRequestId: (id) => set({ activeRequestId: id }),
@@ -200,5 +229,19 @@ export const useCollectionsStore = create<CollectionsStore>((set) => ({
       node.requestConfig = config;
       saveRoot(root);
       return { root };
+    }),
+  importNode: (targetFolderId, node) =>
+    set((state) => {
+      const root = cloneNode(state.root);
+      const { node: target } = findNode(root, targetFolderId);
+      if (!target || target.type !== "folder") return state;
+      const cloned = cloneWithNewIds(node);
+      target.children = target.children ?? [];
+      target.children.push(cloned);
+      saveRoot(root);
+      return {
+        root,
+        expanded: { ...state.expanded, [targetFolderId]: true, ...(cloned.type === "folder" ? { [cloned.id]: true } : {}) },
+      };
     }),
 }));

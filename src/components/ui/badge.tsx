@@ -3,6 +3,7 @@ import { cn } from "@/lib/utils";
 
 const badgeVariants = {
   default: "bg-muted text-foreground",
+  secondary: "bg-muted/70 text-foreground",
   outline: "border border-border text-foreground",
   success: "bg-success/20 text-success",
   danger: "bg-danger/20 text-danger",

@@ -10,6 +10,7 @@ const routes = [
     element: <App />,
     children: [
       { index: true, element: <RequestBuilder /> },
+      { path: "builder", element: <RequestBuilder /> },
       { path: "tests/:jobId", element: <TestResults /> },
     ],
   },

@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { KeyValueEditor } from "@/components/KeyValueEditor";
 import { Textarea } from "@/components/ui/textarea";
@@ -8,9 +8,10 @@ import type { KeyValue, RequestBody } from "@/api/types";
 import { cn } from "@/lib/utils";
 import {
   containsTemplateVariables,
-  getSuggestionContext,
+  getSuggestionContextWithEnv,
   validateTemplateJson,
 } from "@/lib/variables";
+import { ScriptEditor } from "@/components/ScriptEditor";
 
 interface RequestTabsProps {
   headers: KeyValue[];
@@ -19,6 +20,13 @@ interface RequestTabsProps {
   onHeadersChange: (rows: KeyValue[]) => void;
   onQueryChange: (rows: KeyValue[]) => void;
   onBodyChange: (body: RequestBody) => void;
+  preRequestScript: string;
+  testScript: string;
+  onPreRequestChange: (script: string) => void;
+  onTestScriptChange: (script: string) => void;
+  envSuggestions?: string[];
+  realtimeContent?: ReactNode;
+  scriptConsoleContent?: ReactNode;
 }
 
 const bodyOptions: RequestBody["type"][] = ["none", "raw", "json"];
@@ -30,6 +38,13 @@ export function RequestTabs({
   onHeadersChange,
   onQueryChange,
   onBodyChange,
+  preRequestScript,
+  testScript,
+  onPreRequestChange,
+  onTestScriptChange,
+  envSuggestions = [],
+  realtimeContent,
+  scriptConsoleContent,
 }: RequestTabsProps) {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const [suggestions, setSuggestions] = useState<string[]>([]);
@@ -48,7 +63,7 @@ export function RequestTabs({
   }, [body]);
 
   const updateSuggestions = useCallback((value: string, cursor: number) => {
-    const context = getSuggestionContext(value, cursor);
+    const context = getSuggestionContextWithEnv(value, cursor, envSuggestions);
     if (!context) {
       setSuggestions([]);
       setSuggestionStart(null);
@@ -57,7 +72,7 @@ export function RequestTabs({
     setSuggestions(context.suggestions);
     setActiveSuggestion(0);
     setSuggestionStart(context.start);
-  }, []);
+  }, [envSuggestions]);
 
   const insertSuggestion = useCallback(
     (value: string) => {
@@ -91,6 +106,9 @@ export function RequestTabs({
         <TabsTrigger value="headers">Headers</TabsTrigger>
         <TabsTrigger value="query">Query Params</TabsTrigger>
         <TabsTrigger value="body">Body</TabsTrigger>
+        <TabsTrigger value="pre">Pre-request Script</TabsTrigger>
+        <TabsTrigger value="test">Test Script</TabsTrigger>
+        {realtimeContent ? <TabsTrigger value="realtime">Realtime</TabsTrigger> : null}
       </TabsList>
 
       <TabsContent value="headers">
@@ -98,6 +116,7 @@ export function RequestTabs({
           rows={headers}
           onChange={onHeadersChange}
           placeholders={{ key: "Authorization", value: "Bearer ..." }}
+          suggestions={envSuggestions}
         />
       </TabsContent>
 
@@ -106,6 +125,7 @@ export function RequestTabs({
           rows={queryParams}
           onChange={onQueryChange}
           placeholders={{ key: "q", value: "search term" }}
+          suggestions={envSuggestions}
         />
       </TabsContent>
 
@@ -210,6 +230,38 @@ export function RequestTabs({
           )}
         </div>
       </TabsContent>
+
+      <TabsContent value="pre">
+        <div className="space-y-2">
+          <p className="text-xs text-mutedForeground">
+            Run before sending the request. Use env.get/set/unset.
+          </p>
+          <ScriptEditor
+            value={preRequestScript}
+            onChange={onPreRequestChange}
+            envSuggestions={envSuggestions}
+            placeholder={`// Example\n// env.set(\"timestamp\", Date.now())`}
+          />
+          {scriptConsoleContent}
+        </div>
+      </TabsContent>
+
+      <TabsContent value="test">
+        <div className="space-y-2">
+          <p className="text-xs text-mutedForeground">
+            Run after receiving the response. Use response.json(), response.text(), response.headers.
+          </p>
+          <ScriptEditor
+            value={testScript}
+            onChange={onTestScriptChange}
+            envSuggestions={envSuggestions}
+            placeholder={`// Example\n// const data = response.json()\n// env.set(\"userId\", data.user.id)`}
+          />
+          {scriptConsoleContent}
+        </div>
+      </TabsContent>
+
+      {realtimeContent ? <TabsContent value="realtime">{realtimeContent}</TabsContent> : null}
     </Tabs>
   );
 }

@@ -1,6 +1,9 @@
 import { Outlet, Link, useLocation } from "react-router-dom";
 import { useEffect, useMemo, useState } from "react";
 import { Button } from "./components/ui/button";
+import { Select, SelectContent, SelectItem, SelectTrigger } from "./components/ui/select";
+import { EnvironmentManagerDialog } from "./components/EnvironmentManagerDialog";
+import { useEnvironmentStore } from "./state/environmentStore";
 import { Moon, Sun } from "lucide-react";
 import { cn } from "./lib/utils";
 
@@ -11,6 +14,10 @@ type ThemeMode = "dark" | "light";
 export default function App() {
   const location = useLocation();
   const [theme, setTheme] = useState<ThemeMode>("dark");
+  const [envManagerOpen, setEnvManagerOpen] = useState(false);
+  const { environments, activeEnvironmentId, setActiveEnvironment } = useEnvironmentStore();
+  const activeEnvironment =
+    environments.find((env) => env.id === activeEnvironmentId) ?? environments[0];
 
   useEffect(() => {
     const stored = localStorage.getItem(storageKey) as ThemeMode | null;
@@ -45,7 +52,7 @@ export default function App() {
           </div>
           <div className="flex items-center gap-3">
             <Link
-              to="/"
+              to="/builder"
               className={cn(
                 "text-sm font-medium transition-colors",
                 title === "Request Builder" ? "text-foreground" : "text-mutedForeground hover:text-foreground"
@@ -53,6 +60,28 @@ export default function App() {
             >
               Builder
             </Link>
+            <div className="hidden items-center gap-2 sm:flex">
+              <Select
+                value={activeEnvironment?.id}
+                onValueChange={(value) => setActiveEnvironment(value)}
+              >
+                <SelectTrigger className="h-9 w-[160px]">
+                  <span className="text-xs">
+                    {activeEnvironment ? activeEnvironment.name : "Environment"}
+                  </span>
+                </SelectTrigger>
+                <SelectContent>
+                  {environments.map((env) => (
+                    <SelectItem key={env.id} value={env.id}>
+                      {env.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <Button variant="outline" size="sm" onClick={() => setEnvManagerOpen(true)}>
+                Manage
+              </Button>
+            </div>
             <Button
               variant="ghost"
               size="icon"
@@ -72,6 +101,7 @@ export default function App() {
           <Outlet />
         </main>
       </div>
+      <EnvironmentManagerDialog open={envManagerOpen} onOpenChange={setEnvManagerOpen} />
     </div>
   );
 }

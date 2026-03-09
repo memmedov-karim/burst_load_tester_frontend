@@ -13,6 +13,11 @@ export type BuilderSettings = {
   spikeBaseUsers: number;
   spikeUsers: number;
   spikeDelayMs: number;
+  protocol: "http" | "sse" | "websocket";
+  sseMaxDurationSec: number;
+  sseAutoReconnect: boolean;
+  wsSubprotocols: string;
+  wsInitialMessage: string;
   requestTimeoutMs: number;
   connectTimeoutMs: number;
   maxBodyBytes: number;
@@ -27,6 +32,8 @@ export type BuilderRequestConfig = {
   body: RequestBody;
   settings: BuilderSettings;
   dataset?: Array<Record<string, any>>;
+  preRequestScript?: string;
+  testScript?: string;
 };
 
 export type RequestHistoryItem = {
@@ -40,6 +47,7 @@ type RequestStore = BuilderRequestConfig & {
   jsonError: string;
   history: RequestHistoryItem[];
   sidebarOpen: boolean;
+  performancePanelOpen: boolean;
   datasetName: string;
   setMethod: (method: string) => void;
   setUrl: (url: string) => void;
@@ -50,12 +58,16 @@ type RequestStore = BuilderRequestConfig & {
   clearDataset: () => void;
   setSettings: (settings: Partial<BuilderSettings>) => void;
   setSidebarOpen: (open: boolean) => void;
+  setPerformancePanelOpen: (open: boolean) => void;
+  setPreRequestScript: (script: string) => void;
+  setTestScript: (script: string) => void;
   applyRequestConfig: (config: BuilderRequestConfig) => void;
   saveHistory: (name?: string) => RequestHistoryItem | null;
   renameHistory: (id: string, name: string) => void;
   loadHistory: (id: string) => void;
   duplicateHistory: (id: string) => void;
   deleteHistory: (id: string) => void;
+  resetRequest: () => void;
 };
 
 const defaultSettings: BuilderSettings = {
@@ -67,6 +79,11 @@ const defaultSettings: BuilderSettings = {
   spikeBaseUsers: 10,
   spikeUsers: 200,
   spikeDelayMs: 10_000,
+  protocol: "http",
+  sseMaxDurationSec: 30,
+  sseAutoReconnect: false,
+  wsSubprotocols: "",
+  wsInitialMessage: "",
   requestTimeoutMs: 10_000,
   connectTimeoutMs: 3_000,
   maxBodyBytes: 65_536,
@@ -81,6 +98,8 @@ const defaultState: BuilderRequestConfig = {
   body: { type: "none", raw: "" },
   settings: defaultSettings,
   dataset: [],
+  preRequestScript: "",
+  testScript: "",
 };
 
 const loadHistory = (): RequestHistoryItem[] => {
@@ -127,6 +146,8 @@ const normalizeConfig = (config: BuilderRequestConfig) => {
     ...config,
     url: split.baseUrl,
     queryParams: ensureRows(queryParams),
+    preRequestScript: config.preRequestScript ?? "",
+    testScript: config.testScript ?? "",
   };
 };
 
@@ -181,6 +202,7 @@ export const useRequestStore = create<RequestStore>((set, get) => ({
   jsonError: "",
   history: loadHistory(),
   sidebarOpen: true,
+  performancePanelOpen: true,
   datasetName: "",
   setMethod: (method) => set({ method }),
   setUrl: (url) => {
@@ -200,6 +222,9 @@ export const useRequestStore = create<RequestStore>((set, get) => ({
   clearDataset: () => set({ dataset: [], datasetName: "" }),
   setSettings: (settings) => set({ settings: { ...get().settings, ...settings } }),
   setSidebarOpen: (open) => set({ sidebarOpen: open }),
+  setPerformancePanelOpen: (open) => set({ performancePanelOpen: open }),
+  setPreRequestScript: (script) => set({ preRequestScript: script }),
+  setTestScript: (script) => set({ testScript: script }),
   applyRequestConfig: (config) => {
     const normalizedConfig = normalizeConfig(config);
     const normalized = normalizeBody(normalizedConfig.body);
@@ -211,6 +236,8 @@ export const useRequestStore = create<RequestStore>((set, get) => ({
       body: normalized.body,
       settings: normalizeSettings(normalizedConfig.settings),
       dataset: normalizedConfig.dataset ?? [],
+      preRequestScript: normalizedConfig.preRequestScript ?? "",
+      testScript: normalizedConfig.testScript ?? "",
       jsonError: normalized.jsonError,
     });
   },
@@ -223,6 +250,8 @@ export const useRequestStore = create<RequestStore>((set, get) => ({
       body: get().body,
       settings: get().settings,
       dataset: get().dataset,
+      preRequestScript: get().preRequestScript ?? "",
+      testScript: get().testScript ?? "",
     };
     const item = buildHistoryItem(config, name);
     const history = [item, ...get().history].slice(0, 30);
@@ -245,6 +274,8 @@ export const useRequestStore = create<RequestStore>((set, get) => ({
       queryParams: ensureRows(item.requestConfig.queryParams),
       body: item.requestConfig.body,
       settings: normalizeSettings(item.requestConfig.settings),
+      preRequestScript: item.requestConfig.preRequestScript ?? "",
+      testScript: item.requestConfig.testScript ?? "",
       jsonError: "",
     });
   },
@@ -261,4 +292,12 @@ export const useRequestStore = create<RequestStore>((set, get) => ({
     set({ history });
     saveHistory(history);
   },
+  resetRequest: () =>
+    set({
+      ...defaultState,
+      settings: defaultSettings,
+      dataset: [],
+      datasetName: "",
+      jsonError: "",
+    }),
 }));

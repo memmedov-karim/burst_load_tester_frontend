@@ -1,4 +1,6 @@
 import type { KeyValue, RequestBody } from "@/api/types";
+import type { BuilderRequestConfig } from "@/state/requestStore";
+import { resolveRequestConfig, type ResolveFn } from "@/lib/requestExecution";
 
 export type ParsedCurl = {
   method: string;
@@ -95,6 +97,35 @@ export function parseCurlCommand(input: string): ParsedCurl {
   };
 }
 
+export function buildCurlCommand(config: BuilderRequestConfig, resolver: ResolveFn): string {
+  const resolved = resolveRequestConfig(config, resolver);
+  const url = appendQueryParams(resolved.url ?? "", resolved.queryParams ?? []);
+  if (!url.trim()) return "";
+
+  const headers = (resolved.headers ?? []).filter((row) => row.key.trim());
+  const hasContentType = headers.some((row) => row.key.trim().toLowerCase() === "content-type");
+  const dataRaw = resolved.body?.raw ?? "";
+  const hasBody = resolved.body?.type !== "none" && dataRaw.trim().length > 0;
+
+  const parts: string[] = [];
+  parts.push(`curl --location --request ${resolved.method.toUpperCase()}`);
+  parts.push(quoteValue(url));
+
+  if (resolved.body?.type === "json" && !hasContentType) {
+    parts.push(`--header ${quoteValue("Content-Type: application/json")}`);
+  }
+
+  headers.forEach((row) => {
+    parts.push(`--header ${quoteValue(`${row.key}: ${row.value ?? ""}`)}`);
+  });
+
+  if (hasBody) {
+    parts.push(`--data-raw ${quoteValue(dataRaw)}`);
+  }
+
+  return parts.join(" \\\n  ");
+}
+
 function tokenize(input: string): string[] {
   const tokens: string[] = [];
   let current = "";
@@ -123,7 +154,7 @@ function tokenize(input: string): string[] {
       continue;
     }
 
-    if (/\\s/.test(char)) {
+    if (/\s/.test(char)) {
       if (current) {
         tokens.push(current);
         current = "";
@@ -133,6 +164,14 @@ function tokenize(input: string): string[] {
 
     if (char === "\\") {
       const next = input[i + 1];
+      if (next === "\n") {
+        i += 1;
+        continue;
+      }
+      if (next === "\r" && input[i + 2] === "\n") {
+        i += 2;
+        continue;
+      }
       if (next) {
         current += next;
         i += 1;
@@ -164,4 +203,27 @@ function extractQueryParams(url: string): KeyValue[] {
   } catch {
     return [{ key: "", value: "" }];
   }
+}
+
+function appendQueryParams(url: string, rows: KeyValue[]): string {
+  const trimmed = url.trim();
+  const params = rows.filter((row) => row.key.trim());
+  if (!params.length) return trimmed;
+  try {
+    const parsed = new URL(trimmed);
+    params.forEach((row) => {
+      parsed.searchParams.set(row.key.trim(), row.value ?? "");
+    });
+    return parsed.toString();
+  } catch {
+    const [base, hash] = trimmed.split("#");
+    const joiner = base.includes("?") ? "&" : "?";
+    const query = params.map((row) => `${row.key.trim()}=${row.value ?? ""}`).join("&");
+    const next = `${base}${joiner}${query}`;
+    return hash ? `${next}#${hash}` : next;
+  }
+}
+
+function quoteValue(value: string) {
+  return `'${value.replace(/'/g, `'\"'\"'`)}'`;
 }

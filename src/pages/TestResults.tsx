@@ -1,7 +1,8 @@
 import { useMemo } from "react";
-import { useParams } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
-import { getTest } from "@/api/tests";
+import { useNavigate, useParams } from "react-router-dom";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { createTest, getTest } from "@/api/tests";
+import type { TestRequest } from "@/api/types";
 import { useTestStream } from "@/hooks/useTestStream";
 import { ProgressCard } from "@/components/ProgressCard";
 import { SummaryCards } from "@/components/SummaryCards";
@@ -10,12 +11,13 @@ import { ResultsTable } from "@/components/ResultsTable";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Download } from "lucide-react";
+import { Download, Loader2, Play } from "lucide-react";
 import { isDesktop, saveJsonFile } from "@/lib/desktop";
 
 export default function TestResults() {
   const { jobId } = useParams();
   const safeJobId = jobId ?? "";
+  const navigate = useNavigate();
   const { status, progress, connected } = useTestStream(safeJobId);
 
   const query = useQuery({
@@ -31,8 +33,17 @@ export default function TestResults() {
 
   const summary = query.data?.summary;
   const results = query.data?.results ?? [];
+  const protocol = query.data?.request.protocol ?? "http";
+  const requestConfig = query.data?.request;
 
   const exportPayload = useMemo(() => JSON.stringify(query.data ?? {}, null, 2), [query.data]);
+
+  const runAgainMutation = useMutation({
+    mutationFn: (payload: TestRequest) => createTest(payload),
+    onSuccess: (data) => {
+      navigate(`/tests/${data.jobId}`);
+    },
+  });
 
   const handleExport = async () => {
     if (isDesktop()) {
@@ -51,6 +62,11 @@ export default function TestResults() {
     link.download = `burst-result-${safeJobId}.json`;
     link.click();
     URL.revokeObjectURL(url);
+  };
+
+  const handleRunAgain = () => {
+    if (!requestConfig || runAgainMutation.isPending) return;
+    runAgainMutation.mutate(requestConfig);
   };
 
   if (query.isLoading) {
@@ -86,15 +102,30 @@ export default function TestResults() {
           <p className="text-sm text-mutedForeground">Job ID</p>
           <p className="font-mono text-xs text-foreground">{safeJobId}</p>
         </div>
-        <Button variant="outline" size="sm" onClick={handleExport}>
-          <Download className="h-4 w-4" />
-          Export Results JSON
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={handleRunAgain}
+            disabled={!requestConfig || runAgainMutation.isPending}
+          >
+            {runAgainMutation.isPending ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <Play className="h-4 w-4" />
+            )}
+            Run Again
+          </Button>
+          <Button variant="outline" size="sm" onClick={handleExport}>
+            <Download className="h-4 w-4" />
+            Export Results JSON
+          </Button>
+        </div>
       </div>
 
-      {summary && <SummaryCards summary={summary} />}
+      {summary && <SummaryCards summary={summary} protocol={protocol} />}
 
-      {summary && results.length > 0 && <Charts summary={summary} results={results} />}
+      {summary && results.length > 0 && protocol === "http" && <Charts summary={summary} results={results} />}
 
       <ResultsTable results={results} />
     </div>

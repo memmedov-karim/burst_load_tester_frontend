@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { useNavigate } from "react-router-dom";
-import { createTest, executeRequest } from "@/api/tests";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import { createTest, sendRealtimeMessage, startRealtimeSession } from "@/api/tests";
 import type { ExecuteRequest, TestRequest } from "@/api/types";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -10,27 +10,53 @@ import { ResponsiveContainer, LineChart, Line, XAxis, YAxis, Tooltip } from "rec
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import { RequestTabs } from "@/components/RequestTabs";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { CollectionSidebar } from "@/components/CollectionSidebar";
 import { CurlImportModal } from "@/components/CurlImportModal";
-import { SaveRequestDialog } from "@/components/SaveRequestDialog";
 import { ResponseViewer } from "@/components/ResponseViewer";
 import { SendRequestButton } from "@/components/SendRequestButton";
+import { RealtimeConsole } from "@/components/RealtimeConsole";
+import { ScriptConsole, type ScriptConsoleEntry } from "@/components/ScriptConsole";
+import { FolderRunnerPanel } from "@/components/FolderRunnerPanel";
+import { VariableHoverEditor } from "@/components/VariableHoverEditor";
 import { useRequestStore } from "@/state/requestStore";
-import type { BuilderSettings } from "@/state/requestStore";
-import { DRAFT_RESPONSE_ID, useCollectionsStore } from "@/state/collectionsStore";
+import type { BuilderRequestConfig, BuilderSettings } from "@/state/requestStore";
+import { DRAFT_RESPONSE_ID, findNodeWithPath, useCollectionsStore } from "@/state/collectionsStore";
+import { useEnvironmentStore } from "@/state/environmentStore";
 import { Badge } from "@/components/ui/badge";
-import { Play, Loader2, ChevronDown, Terminal, X, Upload, Trash2, AlertTriangle } from "lucide-react";
+import {
+  Play,
+  Loader2,
+  ChevronDown,
+  Terminal,
+  X,
+  Upload,
+  Trash2,
+  AlertTriangle,
+  Copy,
+  PanelRightClose,
+  PanelRightOpen,
+} from "lucide-react";
 import { cn } from "@/lib/utils";
-import { extractVariablesFromRequest, getSuggestionContext, isBuiltInVariable } from "@/lib/variables";
+import { extractVariablesFromRequest, getSuggestionContextWithEnv, isBuiltInVariable } from "@/lib/variables";
 import { isDesktop, openJsonFile } from "@/lib/desktop";
+import { useRealtimeStream } from "@/hooks/useRealtimeStream";
+import { runUserScript, type ScriptLogEntry } from "@/lib/scriptRunner";
+import { buildExecutePayload, buildRequestContext } from "@/lib/requestExecution";
+import { buildCurlCommand } from "@/lib/curl";
 
 const methodOptions = ["GET", "POST", "PUT", "DELETE", "PATCH"] as const;
 const loadProfileLabels = {
   fixed: "Fixed",
   ramp: "Ramp Up",
   spike: "Spike",
+} as const;
+const protocolLabels = {
+  http: "HTTP",
+  sse: "SSE",
+  websocket: "WebSocket",
 } as const;
 
 type LoadProfilePreview = {
@@ -86,7 +112,6 @@ const methodColors: Record<string, string> = {
 export default function RequestBuilder() {
   const navigate = useNavigate();
   const [curlOpen, setCurlOpen] = useState(false);
-  const [saveOpen, setSaveOpen] = useState(false);
   const [urlSuggestions, setUrlSuggestions] = useState<string[]>([]);
   const [urlSuggestionStart, setUrlSuggestionStart] = useState<number | null>(null);
   const [urlActiveSuggestion, setUrlActiveSuggestion] = useState(0);
@@ -101,6 +126,10 @@ export default function RequestBuilder() {
     datasetName,
     settings,
     jsonError,
+    preRequestScript: storedPreRequestScript,
+    testScript: storedTestScript,
+    sidebarOpen,
+    performancePanelOpen,
     setMethod,
     setUrl,
     setHeaders,
@@ -109,22 +138,108 @@ export default function RequestBuilder() {
     setDataset,
     clearDataset,
     setSettings,
+    setPreRequestScript,
+    setTestScript,
     applyRequestConfig,
     saveHistory,
+    resetRequest,
+    setPerformancePanelOpen,
   } = useRequestStore();
   const {
     root: collectionsRoot,
-    createRequest,
     updateRequestConfig,
     activeRequestId,
     responses,
     responseErrors,
     setResponse,
+    setActiveRequestId,
+    expandPath,
   } = useCollectionsStore();
+  const {
+    environments,
+    activeEnvironmentId,
+    setActiveVariable,
+    deleteActiveVariable,
+  } = useEnvironmentStore();
+
+  const [searchParams, setSearchParams] = useSearchParams();
 
   const [datasetError, setDatasetError] = useState("");
+  const [scriptError, setScriptError] = useState("");
+  const [preScriptDraft, setPreScriptDraft] = useState<string>(storedPreRequestScript ?? "");
+  const [testScriptDraft, setTestScriptDraft] = useState<string>(storedTestScript ?? "");
   const [isDatasetLoading, setIsDatasetLoading] = useState(false);
+  const [realtimeSessionId, setRealtimeSessionId] = useState<string | null>(null);
+  const [realtimeMessage, setRealtimeMessage] = useState("");
+  const [realtimeSendError, setRealtimeSendError] = useState("");
+  const [realtimeSending, setRealtimeSending] = useState(false);
+  const [scriptLogs, setScriptLogs] = useState<ScriptConsoleEntry[]>([]);
+  const [curlCopied, setCurlCopied] = useState(false);
+  const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "saved">("idle");
   const isDesktopApp = isDesktop();
+  const preScriptRef = useRef(storedPreRequestScript ?? "");
+  const testScriptRef = useRef(storedTestScript ?? "");
+  const preScriptSaveRef = useRef<number | null>(null);
+  const testScriptSaveRef = useRef<number | null>(null);
+  const preScriptLocalUpdateRef = useRef(false);
+  const testScriptLocalUpdateRef = useRef(false);
+  const prevActiveRequestIdPreRef = useRef<string | null>(activeRequestId);
+  const prevActiveRequestIdTestRef = useRef<string | null>(activeRequestId);
+  const curlCopiedTimeoutRef = useRef<number | null>(null);
+  const currentConfigRef = useRef<BuilderRequestConfig | null>(null);
+  const saveTimeoutRef = useRef<number | null>(null);
+  const savedBadgeTimeoutRef = useRef<number | null>(null);
+  const lastSavedRef = useRef<string>("");
+  const logCounterRef = useRef(0);
+  const activeEnvironment = useMemo(
+    () => environments.find((env) => env.id === activeEnvironmentId) ?? null,
+    [activeEnvironmentId, environments]
+  );
+  const envSuggestions = useMemo(
+    () => Object.keys(activeEnvironment?.variables ?? {}),
+    [activeEnvironment]
+  );
+  const envApi = useMemo(
+    () => ({
+      get: (key: string) => {
+        const state = useEnvironmentStore.getState();
+        const active =
+          state.environments.find((env) => env.id === state.activeEnvironmentId) ?? null;
+        return active?.variables[key];
+      },
+      set: (key: string, value: string) => setActiveVariable(key, String(value)),
+      unset: (key: string) => deleteActiveVariable(key),
+    }),
+    [deleteActiveVariable, setActiveVariable]
+  );
+
+  const requestName = useMemo(() => makeRequestName(method, url), [method, url]);
+
+  const nextLogId = useCallback(() => {
+    logCounterRef.current += 1;
+    return `${Date.now()}-${logCounterRef.current}`;
+  }, []);
+
+  const appendScriptLog = useCallback(
+    (scriptType: "pre" | "test") =>
+      (entry: ScriptLogEntry) => {
+        setScriptLogs((prev) => [
+          ...prev,
+          {
+            id: nextLogId(),
+            scriptType,
+            requestId: activeRequestId ?? null,
+            requestName,
+            ...entry,
+          },
+        ]);
+      },
+    [activeRequestId, nextLogId, requestName]
+  );
+
+  const clearScriptLogs = useCallback(() => {
+    setScriptLogs([]);
+  }, []);
 
   const handleDatasetContent = useCallback(
     (content: string, filename: string) => {
@@ -163,17 +278,19 @@ export default function RequestBuilder() {
     },
   });
 
-  const sendMutation = useMutation({
-    mutationFn: (payload: ExecuteRequest) => executeRequest(payload),
+  const realtimeMutation = useMutation({
+    mutationFn: (payload: ExecuteRequest) => startRealtimeSession(payload),
     onSuccess: (data) => {
-      const key = activeRequestId ?? DRAFT_RESPONSE_ID;
-      setResponse(key, data, data.error ?? "");
+      setRealtimeSessionId(data.sessionId);
     },
     onError: (err) => {
       const key = activeRequestId ?? DRAFT_RESPONSE_ID;
       setResponse(key, null, err instanceof Error ? err.message : "Request failed");
     },
   });
+
+  const { events: realtimeEvents, status: realtimeStatus, response: realtimeResponse, clearEvents } =
+    useRealtimeStream(realtimeSessionId);
 
   const currentConfig = useMemo(
     () => ({
@@ -184,9 +301,179 @@ export default function RequestBuilder() {
       body,
       settings,
       dataset,
+      preRequestScript: storedPreRequestScript,
+      testScript: storedTestScript,
     }),
-    [method, url, headers, queryParams, body, settings, dataset]
+    [method, url, headers, queryParams, body, settings, dataset, storedPreRequestScript, storedTestScript]
   );
+
+  const resolveEnvValue = useCallback((key: string) => {
+    const state = useEnvironmentStore.getState();
+    const active =
+      state.environments.find((env) => env.id === state.activeEnvironmentId) ?? null;
+    return active?.variables[key];
+  }, []);
+
+  useEffect(() => {
+    const requestChanged = prevActiveRequestIdPreRef.current !== activeRequestId;
+    if (requestChanged) {
+      prevActiveRequestIdPreRef.current = activeRequestId;
+      preScriptLocalUpdateRef.current = false;
+    }
+    if (!requestChanged && preScriptLocalUpdateRef.current) {
+      preScriptLocalUpdateRef.current = false;
+    } else {
+      const nextScript = storedPreRequestScript ?? "";
+      setPreScriptDraft(nextScript);
+      preScriptRef.current = nextScript;
+    }
+  }, [activeRequestId, storedPreRequestScript]);
+
+  useEffect(() => {
+    const requestChanged = prevActiveRequestIdTestRef.current !== activeRequestId;
+    if (requestChanged) {
+      prevActiveRequestIdTestRef.current = activeRequestId;
+      testScriptLocalUpdateRef.current = false;
+    }
+    if (!requestChanged && testScriptLocalUpdateRef.current) {
+      testScriptLocalUpdateRef.current = false;
+    } else {
+      const nextScript = storedTestScript ?? "";
+      setTestScriptDraft(nextScript);
+      testScriptRef.current = nextScript;
+    }
+  }, [activeRequestId, storedTestScript]);
+
+  useEffect(() => {
+    return () => {
+      if (preScriptSaveRef.current) window.clearTimeout(preScriptSaveRef.current);
+      if (testScriptSaveRef.current) window.clearTimeout(testScriptSaveRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (curlCopiedTimeoutRef.current) window.clearTimeout(curlCopiedTimeoutRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!realtimeResponse) return;
+    const key = activeRequestId ?? DRAFT_RESPONSE_ID;
+    const responseApi = {
+      status: realtimeResponse.status ?? 0,
+      headers: realtimeResponse.headers ?? {},
+      json: () => {
+        if (!realtimeResponse.body) return null;
+        try {
+          return JSON.parse(realtimeResponse.body);
+        } catch {
+          return null;
+        }
+      },
+      text: () => realtimeResponse.body ?? "",
+    };
+    const testResult = runUserScript(
+      testScriptRef.current ?? "",
+      {
+        env: envApi,
+        request: buildRequestContext(currentConfig, resolveEnvValue),
+        response: responseApi,
+      },
+      { onLog: appendScriptLog("test") }
+    );
+    const scriptErr = testResult.error ? `Test script error: ${testResult.error}` : "";
+    if (scriptErr) setScriptError(scriptErr);
+    const error = realtimeResponse.error ?? scriptErr;
+    setResponse(key, realtimeResponse, error);
+  }, [activeRequestId, appendScriptLog, currentConfig, envApi, realtimeResponse, resolveEnvValue, setResponse]);
+
+  useEffect(() => {
+    if (!realtimeStatus || realtimeStatus.state !== "error") return;
+    const key = activeRequestId ?? DRAFT_RESPONSE_ID;
+    setResponse(key, null, realtimeStatus.error ?? "Realtime connection error");
+  }, [activeRequestId, realtimeStatus, setResponse]);
+
+  useEffect(() => {
+    currentConfigRef.current = currentConfig;
+  }, [currentConfig]);
+
+  useEffect(() => {
+    if (!activeRequestId) {
+      lastSavedRef.current = "";
+      setSaveStatus("idle");
+      return;
+    }
+    if (currentConfigRef.current) {
+      lastSavedRef.current = JSON.stringify(currentConfigRef.current);
+    } else {
+      lastSavedRef.current = "";
+    }
+    setSaveStatus("idle");
+  }, [activeRequestId]);
+
+  useEffect(() => {
+    if (!activeRequestId) return;
+    const serialized = JSON.stringify(currentConfig);
+    if (serialized === lastSavedRef.current) return;
+    if (saveTimeoutRef.current) window.clearTimeout(saveTimeoutRef.current);
+    if (savedBadgeTimeoutRef.current) window.clearTimeout(savedBadgeTimeoutRef.current);
+    setSaveStatus("saving");
+    saveTimeoutRef.current = window.setTimeout(() => {
+      updateRequestConfig(activeRequestId, currentConfig);
+      lastSavedRef.current = serialized;
+      setSaveStatus("saved");
+      savedBadgeTimeoutRef.current = window.setTimeout(() => {
+        setSaveStatus("idle");
+      }, 2000);
+    }, 600);
+    return () => {
+      if (saveTimeoutRef.current) window.clearTimeout(saveTimeoutRef.current);
+    };
+  }, [activeRequestId, currentConfig, updateRequestConfig]);
+
+  useEffect(() => {
+    return () => {
+      if (saveTimeoutRef.current) window.clearTimeout(saveTimeoutRef.current);
+      if (savedBadgeTimeoutRef.current) window.clearTimeout(savedBadgeTimeoutRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    const requestId = searchParams.get("requestId");
+    if (!requestId) return;
+    if (requestId === "new") {
+      resetRequest();
+      setActiveRequestId(null);
+      return;
+    }
+    if (requestId === activeRequestId) return;
+    const { node, path } = findNodeWithPath(collectionsRoot, requestId);
+    if (node?.type !== "request" || !node.requestConfig) return;
+    applyRequestConfig(node.requestConfig);
+    setActiveRequestId(node.id);
+    const folderIds = path.map((item) => item.id);
+    if (folderIds.length > 0) {
+      expandPath(folderIds);
+    }
+  }, [
+    activeRequestId,
+    applyRequestConfig,
+    collectionsRoot,
+    expandPath,
+    resetRequest,
+    searchParams,
+    setActiveRequestId,
+  ]);
+
+  useEffect(() => {
+    if (!activeRequestId) return;
+    const current = searchParams.get("requestId");
+    if (current === activeRequestId) return;
+    const next = new URLSearchParams(searchParams);
+    next.set("requestId", activeRequestId);
+    setSearchParams(next, { replace: true });
+  }, [activeRequestId, searchParams, setSearchParams]);
 
   const variables = useMemo(() => {
     const bodyRaw = body.type === "none" ? "" : body.raw ?? "";
@@ -195,10 +482,17 @@ export default function RequestBuilder() {
 
   const missingVariables = useMemo(() => {
     if (!dataset || dataset.length === 0) return [];
+    const envSet = new Set(envSuggestions);
     return variables
       .filter((variable) => !isBuiltInVariable(variable))
+      .filter((variable) => !envSet.has(variable))
       .filter((variable) => dataset.some((row) => row[variable] === undefined));
-  }, [dataset, variables]);
+  }, [dataset, envSuggestions, variables]);
+
+  const editableVariables = useMemo(
+    () => variables.filter((variable) => !isBuiltInVariable(variable)),
+    [variables]
+  );
 
   const profileError = useMemo(() => {
     switch (settings.loadProfileType) {
@@ -234,6 +528,43 @@ export default function RequestBuilder() {
     settings.spikeUsers,
     settings.spikeDelayMs,
   ]);
+
+  const effectiveProtocol = useMemo(() => {
+    const trimmed = url.trim().toLowerCase();
+    if (trimmed.startsWith("ws://") || trimmed.startsWith("wss://")) {
+      return "websocket" as const;
+    }
+    return settings.protocol;
+  }, [settings.protocol, url]);
+
+  const realtimeSettingsError = useMemo(() => {
+    if (effectiveProtocol === "websocket") {
+      const trimmed = url.trim().toLowerCase();
+      if (!trimmed.startsWith("ws://") && !trimmed.startsWith("wss://")) {
+        return "WebSocket protocol requires a ws:// or wss:// URL.";
+      }
+    }
+    if (settings.sseMaxDurationSec <= 0) {
+      return "Max duration must be greater than 0 seconds.";
+    }
+    return "";
+  }, [effectiveProtocol, settings.sseMaxDurationSec, url]);
+
+  const sseSettings = useMemo(
+    () => ({
+      maxDurationSec: settings.sseMaxDurationSec,
+      autoReconnect: settings.sseAutoReconnect,
+    }),
+    [settings.sseAutoReconnect, settings.sseMaxDurationSec]
+  );
+
+  const websocketSettings = useMemo(
+    () => ({
+      subprotocols: parseSubprotocols(settings.wsSubprotocols),
+      initialMessage: settings.wsInitialMessage.trim(),
+    }),
+    [settings.wsInitialMessage, settings.wsSubprotocols]
+  );
 
   const loadProfile = useMemo(() => {
     switch (settings.loadProfileType) {
@@ -278,109 +609,151 @@ export default function RequestBuilder() {
     if (missingVariables.length > 0) return false;
     if (datasetError) return false;
     if (profileError) return false;
+    if (realtimeSettingsError) return false;
     return true;
-  }, [url, body.type, jsonError, missingVariables.length, datasetError, profileError]);
+  }, [url, body.type, jsonError, missingVariables.length, datasetError, profileError, realtimeSettingsError]);
 
   const buildPayload = useCallback((): TestRequest | null => {
     if (!url.trim()) return null;
-    const payloadUrl = stripQuery(url.trim());
-    if (body.type === "json") {
-      if (jsonError) return null;
-      return {
-        url: payloadUrl,
-        method,
-        headers: headers.filter((row) => row.key.trim()),
-        queryParams: queryParams.filter((row) => row.key.trim()),
-        body: { type: "json", raw: body.raw ?? "" },
-        dataset: dataset?.length ? dataset : undefined,
-        virtualUsers: settings.virtualUsers,
-        loadProfile,
-        timeouts: {
-          requestTimeoutMs: settings.requestTimeoutMs,
-          connectTimeoutMs: settings.connectTimeoutMs,
-        },
-        responseCapture: {
-          maxBodyBytes: settings.maxBodyBytes,
-          storeHeaders: settings.storeHeaders,
-        },
-      };
-    }
-
+    const resolved = buildExecutePayload(currentConfig, resolveEnvValue);
     return {
-      url: payloadUrl,
-      method,
-      headers: headers.filter((row) => row.key.trim()),
-      queryParams: queryParams.filter((row) => row.key.trim()),
-      body,
-      dataset: dataset?.length ? dataset : undefined,
+      ...resolved,
       virtualUsers: settings.virtualUsers,
       loadProfile,
-      timeouts: {
-        requestTimeoutMs: settings.requestTimeoutMs,
-        connectTimeoutMs: settings.connectTimeoutMs,
-      },
-      responseCapture: {
-        maxBodyBytes: settings.maxBodyBytes,
-        storeHeaders: settings.storeHeaders,
-      },
     };
-  }, [url, body, jsonError, method, headers, queryParams, settings, dataset, loadProfile]);
+  }, [currentConfig, loadProfile, resolveEnvValue, settings.virtualUsers, url]);
 
   const buildSinglePayload = useCallback((): ExecuteRequest | null => {
     if (!url.trim()) return null;
-    const payloadUrl = stripQuery(url.trim());
-    if (body.type === "json") {
-      if (jsonError) return null;
-      return {
-        url: payloadUrl,
-        method,
-        headers: headers.filter((row) => row.key.trim()),
-        queryParams: queryParams.filter((row) => row.key.trim()),
-        body: { type: "json", raw: body.raw ?? "" },
-        dataset: dataset?.length ? dataset : undefined,
-        timeouts: {
-          requestTimeoutMs: settings.requestTimeoutMs,
-          connectTimeoutMs: settings.connectTimeoutMs,
-        },
-        responseCapture: {
-          maxBodyBytes: settings.maxBodyBytes,
-          storeHeaders: settings.storeHeaders,
-        },
-      };
-    }
-
-    return {
-      url: payloadUrl,
-      method,
-      headers: headers.filter((row) => row.key.trim()),
-      queryParams: queryParams.filter((row) => row.key.trim()),
-      body,
-      dataset: dataset?.length ? dataset : undefined,
-      timeouts: {
-        requestTimeoutMs: settings.requestTimeoutMs,
-        connectTimeoutMs: settings.connectTimeoutMs,
-      },
-      responseCapture: {
-        maxBodyBytes: settings.maxBodyBytes,
-        storeHeaders: settings.storeHeaders,
-      },
-    };
-  }, [url, body, jsonError, method, headers, queryParams, settings, dataset]);
+    return buildExecutePayload(currentConfig, resolveEnvValue);
+  }, [currentConfig, resolveEnvValue, url]);
 
   const handleRun = useCallback(() => {
+    setScriptError("");
+    clearScriptLogs();
+    const preResult = runUserScript(
+      preScriptRef.current ?? "",
+      {
+        env: envApi,
+        request: buildRequestContext(currentConfig),
+      },
+      { onLog: appendScriptLog("pre") }
+    );
+    if (preResult.error) {
+      setScriptError(`Pre-request script error: ${preResult.error}`);
+    }
     const payload = buildPayload();
     if (!payload) return;
     saveHistory();
     mutation.mutate(payload);
-  }, [buildPayload, mutation, saveHistory]);
+  }, [appendScriptLog, buildPayload, clearScriptLogs, currentConfig, envApi, mutation, saveHistory]);
 
   const handleSend = useCallback(() => {
+    setScriptError("");
+    clearScriptLogs();
+    const preResult = runUserScript(
+      preScriptRef.current ?? "",
+      {
+        env: envApi,
+        request: buildRequestContext(currentConfig),
+      },
+      { onLog: appendScriptLog("pre") }
+    );
+    if (preResult.error) {
+      setScriptError(`Pre-request script error: ${preResult.error}`);
+    }
     const payload = buildSinglePayload();
     if (!payload) return;
     const key = activeRequestId ?? DRAFT_RESPONSE_ID;
     setResponse(key, null, "");
-    sendMutation.mutate(payload);
-  }, [activeRequestId, buildSinglePayload, sendMutation, setResponse]);
+    clearEvents();
+    setRealtimeSendError("");
+    realtimeMutation.mutate(payload);
+  }, [
+    activeRequestId,
+    appendScriptLog,
+    buildSinglePayload,
+    clearEvents,
+    clearScriptLogs,
+    currentConfig,
+    envApi,
+    realtimeMutation,
+    setResponse,
+  ]);
+
+  const handlePreScriptChange = useCallback(
+    (value: string) => {
+      preScriptLocalUpdateRef.current = true;
+      preScriptRef.current = value;
+      setPreScriptDraft(value);
+      if (preScriptSaveRef.current) window.clearTimeout(preScriptSaveRef.current);
+      preScriptSaveRef.current = window.setTimeout(() => {
+        setPreRequestScript(value);
+      }, 250);
+    },
+    [setPreRequestScript]
+  );
+
+  const handleTestScriptChange = useCallback(
+    (value: string) => {
+      testScriptLocalUpdateRef.current = true;
+      testScriptRef.current = value;
+      setTestScriptDraft(value);
+      if (testScriptSaveRef.current) window.clearTimeout(testScriptSaveRef.current);
+      testScriptSaveRef.current = window.setTimeout(() => {
+        setTestScript(value);
+      }, 250);
+    },
+    [setTestScript]
+  );
+
+  const handleSendRealtimeMessage = useCallback(async () => {
+    if (!realtimeSessionId) {
+      setRealtimeSendError("No active WebSocket connection.");
+      return;
+    }
+    const trimmed = realtimeMessage.trim();
+    if (!trimmed) {
+      setRealtimeSendError("Message cannot be empty.");
+      return;
+    }
+    setRealtimeSendError("");
+    setRealtimeSending(true);
+    try {
+      await sendRealtimeMessage(realtimeSessionId, trimmed);
+      setRealtimeMessage("");
+    } catch (err) {
+      setRealtimeSendError(err instanceof Error ? err.message : "Failed to send message.");
+    } finally {
+      setRealtimeSending(false);
+    }
+  }, [realtimeMessage, realtimeSessionId]);
+
+  const handleCopyCurl = useCallback(async () => {
+    const curl = buildCurlCommand(currentConfig, resolveEnvValue);
+    if (!curl) return;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(curl);
+      } else {
+        const textarea = document.createElement("textarea");
+        textarea.value = curl;
+        textarea.style.position = "fixed";
+        textarea.style.opacity = "0";
+        document.body.appendChild(textarea);
+        textarea.select();
+        document.execCommand("copy");
+        document.body.removeChild(textarea);
+      }
+      setCurlCopied(true);
+      if (curlCopiedTimeoutRef.current) window.clearTimeout(curlCopiedTimeoutRef.current);
+      curlCopiedTimeoutRef.current = window.setTimeout(() => {
+        setCurlCopied(false);
+      }, 2000);
+    } catch {
+      setCurlCopied(false);
+    }
+  }, [currentConfig, resolveEnvValue]);
 
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
@@ -395,8 +768,122 @@ export default function RequestBuilder() {
     return () => window.removeEventListener("keydown", handler);
   }, [canRun, handleRun, mutation.isPending]);
 
+  const realtimePanel = (
+    <div className="space-y-4">
+      <div className="space-y-2">
+        <Label>Protocol</Label>
+        <Select
+          value={settings.protocol}
+          onValueChange={(value) => setSettings({ protocol: value as "http" | "sse" | "websocket" })}
+        >
+          <SelectTrigger className="h-10">
+            <span className="text-sm">{protocolLabels[settings.protocol]}</span>
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="http">HTTP</SelectItem>
+            <SelectItem value="sse">SSE</SelectItem>
+            <SelectItem value="websocket">WebSocket</SelectItem>
+          </SelectContent>
+        </Select>
+        {effectiveProtocol !== settings.protocol && (
+          <p className="text-xs text-mutedForeground">
+            Effective protocol: {protocolLabels[effectiveProtocol]} (derived from URL)
+          </p>
+        )}
+      </div>
+
+      {effectiveProtocol === "sse" && (
+        <div className="grid gap-3 sm:grid-cols-2">
+          <InputBlock
+            label="Max Duration (sec)"
+            value={settings.sseMaxDurationSec}
+            onChange={(value) => setSettings({ sseMaxDurationSec: value })}
+          />
+          <div className="flex items-center justify-between rounded-xl border border-border bg-muted/40 p-3">
+            <div>
+              <Label>Auto Reconnect</Label>
+              <p className="text-xs text-mutedForeground">Reconnect if the stream closes early.</p>
+            </div>
+            <Switch
+              checked={settings.sseAutoReconnect}
+              onCheckedChange={(value) => setSettings({ sseAutoReconnect: value })}
+            />
+          </div>
+        </div>
+      )}
+
+      {effectiveProtocol === "websocket" && (
+        <div className="space-y-3">
+          <InputBlock
+            label="Max Duration (sec)"
+            value={settings.sseMaxDurationSec}
+            onChange={(value) => setSettings({ sseMaxDurationSec: value })}
+          />
+          <div className="space-y-2">
+            <Label>Subprotocols (comma separated)</Label>
+            <Input
+              value={settings.wsSubprotocols}
+              placeholder="chat, json"
+              onChange={(event) => setSettings({ wsSubprotocols: event.target.value })}
+            />
+          </div>
+          <div className="space-y-2">
+            <Label>Initial Message (optional)</Label>
+            <Textarea
+              className="min-h-[120px] font-mono text-xs"
+              value={settings.wsInitialMessage}
+              placeholder="Hello from Burst"
+              onChange={(event) => setSettings({ wsInitialMessage: event.target.value })}
+            />
+          </div>
+        </div>
+      )}
+
+      {(effectiveProtocol !== "http" || realtimeEvents.length > 0 || realtimeStatus) && (
+        <RealtimeConsole
+          events={realtimeEvents}
+          protocol={effectiveProtocol}
+          status={realtimeStatus}
+          onClear={clearEvents}
+        />
+      )}
+
+      {effectiveProtocol === "websocket" && (
+        <div className="space-y-2">
+          <Label>Send Message</Label>
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <Input
+              value={realtimeMessage}
+              placeholder="Type a message"
+              onChange={(event) => setRealtimeMessage(event.target.value)}
+            />
+            <Button
+              variant="secondary"
+              onClick={handleSendRealtimeMessage}
+              disabled={!realtimeSessionId || realtimeSending}
+            >
+              {realtimeSending ? "Sending..." : "Send Message"}
+            </Button>
+          </div>
+          {realtimeSendError && <p className="text-xs text-danger">{realtimeSendError}</p>}
+        </div>
+      )}
+    </div>
+  );
+
   return (
-    <div className="grid w-full gap-6 grid-cols-1 lg:grid-cols-[280px_1fr] xl:grid-cols-[320px_1fr_340px]">
+    <div
+      className={cn(
+        "grid w-full gap-6 grid-cols-1 overflow-x-hidden",
+        sidebarOpen
+          ? performancePanelOpen
+            ? "lg:grid-cols-[280px_1fr] xl:grid-cols-[320px_1fr_340px]"
+            : "lg:grid-cols-[280px_1fr] xl:grid-cols-[320px_1fr_56px]"
+          : performancePanelOpen
+            ? "lg:grid-cols-[70px_1fr] xl:grid-cols-[70px_1fr_340px]"
+            : "lg:grid-cols-[70px_1fr] xl:grid-cols-[70px_1fr_56px]"
+      )}
+    >
       <div className="order-3 lg:order-none">
         <CollectionSidebar />
       </div>
@@ -408,6 +895,21 @@ export default function RequestBuilder() {
             <p className="text-sm text-mutedForeground">Craft the request your virtual users will execute.</p>
           </div>
           <div className="flex items-center gap-2">
+            {activeRequestId && saveStatus !== "idle" && (
+              <Badge
+                variant="secondary"
+                className={cn(
+                  "rounded-full px-3 py-1 text-[11px] uppercase tracking-wide",
+                  saveStatus === "saving" ? "bg-amber-500/20 text-amber-200" : "bg-emerald-500/20 text-emerald-200"
+                )}
+              >
+                {saveStatus === "saving" ? "Saving..." : "Saved"}
+              </Badge>
+            )}
+            <Button variant="outline" size="sm" onClick={handleCopyCurl} disabled={!url.trim()}>
+              <Copy className="h-4 w-4" />
+              {curlCopied ? "Copied" : "Copy cURL"}
+            </Button>
             <Button variant="outline" size="sm" onClick={() => setCurlOpen(true)}>
               <Terminal className="h-4 w-4" />
               Import cURL
@@ -461,7 +963,11 @@ export default function RequestBuilder() {
                 onChange={(event) => {
                   const value = event.target.value;
                   setUrl(value);
-                  const context = getSuggestionContext(value, event.target.selectionStart ?? value.length);
+                  const context = getSuggestionContextWithEnv(
+                    value,
+                    event.target.selectionStart ?? value.length,
+                    envSuggestions
+                  );
                   if (!context) {
                     setUrlSuggestions([]);
                     setUrlSuggestionStart(null);
@@ -561,7 +1067,7 @@ export default function RequestBuilder() {
                 </Button>
               )}
             </div>
-            <SendRequestButton onClick={handleSend} loading={sendMutation.isPending} disabled={!canRun} />
+            <SendRequestButton onClick={handleSend} loading={realtimeMutation.isPending} disabled={!canRun} />
           </div>
 
           <RequestTabs
@@ -571,16 +1077,46 @@ export default function RequestBuilder() {
             onHeadersChange={setHeaders}
             onQueryChange={setQueryParams}
             onBodyChange={(next) => setBody(next)}
+            preRequestScript={preScriptDraft}
+            testScript={testScriptDraft}
+            onPreRequestChange={handlePreScriptChange}
+            onTestScriptChange={handleTestScriptChange}
+            envSuggestions={envSuggestions}
+            realtimeContent={realtimePanel}
+            scriptConsoleContent={<ScriptConsole logs={scriptLogs} onClear={clearScriptLogs} />}
           />
 
-          {(jsonError || datasetError || profileError || missingVariables.length > 0) && (
+          {(jsonError ||
+            datasetError ||
+            profileError ||
+            realtimeSettingsError ||
+            scriptError ||
+            missingVariables.length > 0) && (
             <div className="space-y-2 rounded-xl border border-danger/40 bg-danger/10 p-3 text-sm text-danger">
               {jsonError && <p>{jsonError}</p>}
               {datasetError && <p>{datasetError}</p>}
               {profileError && <p>{profileError}</p>}
+              {realtimeSettingsError && <p>{realtimeSettingsError}</p>}
+              {scriptError && <p>{scriptError}</p>}
               {missingVariables.length > 0 && (
                 <p>Dataset is missing variables: {missingVariables.join(", ")}</p>
               )}
+            </div>
+          )}
+
+          {editableVariables.length > 0 && (
+            <div className="space-y-2 rounded-2xl border border-border bg-muted/20 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-sm font-semibold text-foreground">Variables in Request</p>
+                  <p className="text-xs text-mutedForeground">Hover a variable to edit its value.</p>
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {editableVariables.map((variable) => (
+                  <VariableHoverEditor key={variable} name={variable} />
+                ))}
+              </div>
             </div>
           )}
 
@@ -690,12 +1226,23 @@ export default function RequestBuilder() {
         </CardContent>
       </Card>
 
-      <Card className="h-fit lg:order-last lg:col-span-2 xl:col-span-1 xl:order-none xl:sticky xl:top-24">
-        <CardHeader>
-          <CardTitle>Test Settings</CardTitle>
-          <p className="text-sm text-mutedForeground">Tune concurrency and capture options.</p>
-        </CardHeader>
-        <CardContent className="space-y-4">
+      {performancePanelOpen ? (
+        <Card className="h-fit lg:order-last lg:col-span-2 xl:col-span-1 xl:order-none xl:sticky xl:top-24">
+          <CardHeader className="flex items-start justify-between gap-3">
+            <div>
+              <CardTitle>Test Settings</CardTitle>
+              <p className="text-sm text-mutedForeground">Tune concurrency and capture options.</p>
+            </div>
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={() => setPerformancePanelOpen(false)}
+              title="Collapse Test Settings"
+            >
+              <PanelRightClose className="h-4 w-4" />
+            </Button>
+          </CardHeader>
+          <CardContent className="space-y-4">
           <div className="space-y-2">
             <Label>Load Profile</Label>
             <Select
@@ -853,25 +1400,23 @@ export default function RequestBuilder() {
             {mutation.isPending ? <Loader2 className="h-5 w-5 animate-spin" /> : <Play className="h-5 w-5" />}
             Start Performance Test
           </Button>
-          <div className="flex flex-wrap gap-2">
-            <Button variant="secondary" className="flex-1" onClick={() => setSaveOpen(true)}>
-              Save to Collection
-            </Button>
-            {activeRequestId && (
-              <Button
-                variant="outline"
-                className="flex-1"
-                onClick={() => {
-                  updateRequestConfig(activeRequestId, currentConfig);
-                }}
-              >
-                Update Collection
-              </Button>
-            )}
-          </div>
           <p className="text-xs text-mutedForeground">Tip: Press Cmd/Ctrl + Enter to run.</p>
-        </CardContent>
-      </Card>
+          </CardContent>
+        </Card>
+      ) : (
+        <Card className="h-fit lg:order-last lg:col-span-2 xl:col-span-1 xl:order-none xl:sticky xl:top-24">
+          <CardHeader className="flex items-center justify-center p-3">
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={() => setPerformancePanelOpen(true)}
+              title="Expand Test Settings"
+            >
+              <PanelRightOpen className="h-5 w-5" />
+            </Button>
+          </CardHeader>
+        </Card>
+      )}
 
       <CurlImportModal
         open={curlOpen}
@@ -881,15 +1426,8 @@ export default function RequestBuilder() {
         }}
       />
 
-      <SaveRequestDialog
-        open={saveOpen}
-        onOpenChange={setSaveOpen}
-        root={collectionsRoot}
-        defaultName={makeRequestName(method, url)}
-        onSave={(parentId, name) => {
-          createRequest(parentId, name, currentConfig);
-        }}
-      />
+      <FolderRunnerPanel />
+
     </div>
   );
 }
@@ -1000,9 +1538,11 @@ function formatDuration(ms: number) {
   return `${roundTo(minutes, minutes < 10 ? 1 : 0)} min`;
 }
 
-function stripQuery(rawUrl: string) {
-	const [base] = rawUrl.split("?", 1);
-	return base ?? rawUrl;
+function parseSubprotocols(raw: string) {
+  return raw
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean);
 }
 
 function makeRequestName(method: string, rawUrl: string) {

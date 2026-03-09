@@ -4,16 +4,17 @@ import { Button } from "@/components/ui/button";
 import { Plus, Trash2 } from "lucide-react";
 import type { KeyValue } from "@/api/types";
 import { cn } from "@/lib/utils";
-import { getSuggestionContext } from "@/lib/variables";
+import { getSuggestionContextWithEnv } from "@/lib/variables";
 
 interface KeyValueEditorProps {
   rows: KeyValue[];
   onChange: (rows: KeyValue[]) => void;
   placeholders?: { key?: string; value?: string };
   className?: string;
+  suggestions?: string[];
 }
 
-export function KeyValueEditor({ rows, onChange, placeholders, className }: KeyValueEditorProps) {
+export function KeyValueEditor({ rows, onChange, placeholders, className, suggestions: envSuggestions = [] }: KeyValueEditorProps) {
   const [suggestions, setSuggestions] = useState<string[]>([]);
   const [activeSuggestion, setActiveSuggestion] = useState(0);
   const [suggestionStart, setSuggestionStart] = useState<number | null>(null);
@@ -29,7 +30,7 @@ export function KeyValueEditor({ rows, onChange, placeholders, className }: KeyV
   );
 
   const updateSuggestions = useCallback((value: string, cursor: number) => {
-    const context = getSuggestionContext(value, cursor);
+    const context = getSuggestionContextWithEnv(value, cursor, envSuggestions);
     if (!context) {
       setSuggestions([]);
       setSuggestionStart(null);
@@ -38,7 +39,7 @@ export function KeyValueEditor({ rows, onChange, placeholders, className }: KeyV
     setSuggestions(context.suggestions);
     setActiveSuggestion(0);
     setSuggestionStart(context.start);
-  }, []);
+  }, [envSuggestions]);
 
   const insertSuggestion = useCallback(
     (value: string, index: number, field: "key" | "value") => {

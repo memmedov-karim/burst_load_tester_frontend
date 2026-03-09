@@ -90,3 +90,48 @@ export function getSuggestionContext(value: string, cursor: number): SuggestionC
 
 	return null;
 }
+
+export function getSuggestionContextWithEnv(
+  value: string,
+  cursor: number,
+  envSuggestions: string[] = []
+): SuggestionContext | null {
+  if (cursor < 0) return null;
+  const start = value.lastIndexOf("{{", cursor - 1);
+  if (start < 0) return null;
+
+  const fragment = value.slice(start + 2, cursor);
+  if (fragment.includes("}}")) return null;
+
+  if (fragment.startsWith("random")) {
+    const query = fragment.startsWith("random.") ? fragment.slice("random.".length) : "";
+    const next = RANDOM_SUGGESTIONS.filter((item) => item.startsWith(`random.${query}`));
+    return { start, suggestions: next.length ? next : RANDOM_SUGGESTIONS };
+  }
+
+  if (fragment.startsWith("counter")) {
+    const next = COUNTER_SUGGESTIONS.filter((item) => item.startsWith(fragment));
+    return { start, suggestions: next.length ? next : COUNTER_SUGGESTIONS };
+  }
+
+  const pool = [...envSuggestions, ...RANDOM_SUGGESTIONS, ...COUNTER_SUGGESTIONS];
+  const normalized = fragment.trim();
+  const filtered = normalized
+    ? pool.filter((item) => item.toLowerCase().startsWith(normalized.toLowerCase()))
+    : pool;
+  if (!filtered.length) return null;
+  return { start, suggestions: Array.from(new Set(filtered)) };
+}
+
+export function resolveTemplateString(
+  raw: string,
+  resolver: (key: string) => string | undefined
+): string {
+  if (!raw) return raw;
+  variableRe.lastIndex = 0;
+  return raw.replace(variableRe, (match, name) => {
+    const value = resolver(name);
+    if (value === undefined) return match;
+    return String(value);
+  });
+}
