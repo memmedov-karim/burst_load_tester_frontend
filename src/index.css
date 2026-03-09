@@ -1,0 +1,80 @@
+@import url("https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@400;500;600;700&display=swap");
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --background: 222 47% 7%;
+  --foreground: 210 40% 98%;
+  --card: 222 36% 10%;
+  --card-foreground: 210 40% 98%;
+  --muted: 222 28% 16%;
+  --muted-foreground: 215 20% 70%;
+  --border: 222 24% 20%;
+  --primary: 210 100% 60%;
+  --primary-foreground: 210 40% 98%;
+  --accent: 200 98% 53%;
+  --accent-foreground: 222 47% 7%;
+  --danger: 0 84% 60%;
+  --warning: 38 92% 50%;
+  --success: 142 72% 45%;
+}
+
+.dark {
+  --background: 222 47% 7%;
+  --foreground: 210 40% 98%;
+  --card: 222 36% 10%;
+  --card-foreground: 210 40% 98%;
+  --muted: 222 28% 16%;
+  --muted-foreground: 215 20% 70%;
+  --border: 222 24% 20%;
+  --primary: 210 100% 60%;
+  --primary-foreground: 210 40% 98%;
+  --accent: 200 98% 53%;
+  --accent-foreground: 222 47% 7%;
+  --danger: 0 84% 60%;
+  --warning: 38 92% 50%;
+  --success: 142 72% 45%;
+}
+
+.light {
+  --background: 210 40% 98%;
+  --foreground: 222 47% 11%;
+  --card: 0 0% 100%;
+  --card-foreground: 222 47% 11%;
+  --muted: 210 20% 95%;
+  --muted-foreground: 215 16% 40%;
+  --border: 210 16% 88%;
+  --primary: 222 47% 11%;
+  --primary-foreground: 210 40% 98%;
+  --accent: 210 100% 60%;
+  --accent-foreground: 210 40% 98%;
+  --danger: 0 84% 60%;
+  --warning: 38 92% 50%;
+  --success: 142 72% 40%;
+}
+
+body {
+  font-family: "Space Grotesk", ui-sans-serif, system-ui;
+  background-color: hsl(var(--background));
+  color: hsl(var(--foreground));
+}
+
+* {
+  border-color: hsl(var(--border));
+}
+
+code, pre, textarea {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular;
+}
+
+.scrollbar::-webkit-scrollbar {
+  height: 8px;
+  width: 8px;
+}
+
+.scrollbar::-webkit-scrollbar-thumb {
+  background: hsl(var(--border));
+  border-radius: 999px;
+}
